@@ -37,53 +37,90 @@ The Ultimate Matrix Rain is highly configurable. You can create multiple rain on
 
 ```javascript
 // Create a new Matrix Rain
-new MatrixRain('matrix1', {
+new MatrixRain('matrixOneLayer', {
     // --- LAYER
-    layers: 8, // Max 11
+    layers: 1, // limit: 11
     volumeHeight: 1200,
-    frontLayerSize: 250,
+    frontLayerSize: 28,
     sizeRatio: 0.6,
-    frontOpacity: 0.2,
+    frontOpacity: 1,
     // --- TAIL
-    matrixColor: 0x19e88e,
+    matrixColor: 0x19e88e, // ghost white "#3ff3ee3" , flash green 0x00ff44 , blue 0x0088ff, purple 0x6600cc, ice 0xee0f0, matrix green 0x00ff64
     tailLength: 18,
     tailParallax: 0.4,
-    tailFade: 0.7,
-    charRerollRate: 1.0,
+    tailFade: 0.7,   // 1.0 = full progressive fade (anti-saturation) | 0.0 = solid stroke
+    charRerollRate: 1.0, // how often characters regenerate
+    // --- TAIL SCRAMBLE ("adjusting variables", like the movie)
+    tailScrambleRate: 0.4,   // fraction of columns affected
+    tailScrambleDensity: 0.4, // fraction of glyphs affected on those columns
+    tailScrambleBurst: 0.35,  // fraction of the cycle spent fast-scrolling
+    slotJitter: null, // lateral play inside the lane (0 = perfect rail, 0.7 = loose)
+    //     null = auto: 0 if layers<=1, else 0.7
+    //     set a value (e.g. 0.15) to force it regardless of layer count
     // --- DROP SPEED
-    baseDropSpeed: 280,
+    baseDropSpeed: 80,
     speedParallax: 45,
+    // --- Some columns fall faster / slower (like the movie)
+    speedVariationRate: 0.45,   // fraction of "free" columns
+    speedVariationAmount: 0.85,// max deviation ±35%
+    speedVariationParallax: 0, // 0 = all layers | 0.3 = damped background
+    // --- SPACING (0.8 = legacy; lower = tighter grid)
+    glyphSpacingX: 0.35, // between columns
+    glyphSpacingY: 0.35, // inside a column (fills the gaps of 1-layer configs)
     // --- BLOOM
     bloomStrength: 2,
     bloomRadius: 0.4,
     bloomThreshold: 0.15,
-    bloomGradientSize: 0.55,
+    bloomGradientSize: 0.55, // (legacy 'gradientSize') fraction of the line above the bloom threshold
     // --- MATRIX ERRORS
-    errorRate: 0.001,
+    errorRate: 0.001,      // chance for a fully red line
     errorRateGlitchingChar: 0.5,
-    partialErrorRate: 0.01,
-    partialErrorSize: 0.4,
-    errorColor: 0xff0000,
+    partialErrorRate: 0.01,    // chance for a PARTIAL repairing line
+    partialErrorSize: 0.4,     // fraction of the line that is red during the glitch
+    errorColor: 0xff0000,  // pure red
     // --- DECRYPT HEAD
-    decryptColor: 0x3ff3ee3,
-    decryptStrength: 1.1,
-    decryptMix: 0.8,
-    decryptFlashSize: 0.2,
-    decryptScrambleSize: 1.2,
+    decryptColor: 0xff3ee3,   // decrypt flash color (pink/magenta)
+    // For a true "ghost white", try 0xe3f3ee instead.
+    decryptStrength: 1.1,     // emissive intensity -> head bloom
+    decryptMix: 0.8,          // 0 = line color, 1 = pure decryptColor
+    decryptFlashSize: 0.2,    // flash length (in characters)
+    decryptScrambleSize: 1.2, // scramble zone length (in characters)
     // --- DESTRUCT TAIL
     destructColor: 0xffffff,
-    destructStrength: 1.8,
-    destructMix: 0.8,
-    destructFlashSize: 1.5,
-    destructAlphaBoost: 0.8,
+    destructStrength: 1,
+    destructMix: 0,
+    destructFlashSize: 1,   // destruction flash length (in characters)
+    destructAlphaBoost: 0,  // minimum flash opacity against the faded tail
     // --- RAIN DENSITY
-    layerRainPerc: 0.7,
-    layerDensityRamp: 1,
-    repulsionRadius: 20,
-    repulsionDepth: 2.5,
-    // More ... see ultimate-matrix-rain.html for example
+    layerRainPerc: 0.7,    // fraction of columns raining at once (0..1)
+    layerDensityRamp: 1, // 1 = exponential growth | 0 = flat count (= layer 0)
+    repulsionRadius: 0, // size of the mouse fluid repulsion bubble
+    repulsionDepth: 0,   // force fades to 0% by this layer
+    // --- WATER FX — spherical lens (takes priority over repulsion) ---
+    enableWaterFX: true, // quick kill switch (waterRadius > 0 also required)
+    waterRadius: 80,   // bubble radius (world units)
+    waterStrength: 12,  // slide around the sphere (keep subtle)
+    waterMagnify: 0.4,  // glyph magnification at the bubble core
+    waterGlow: 1.1,     // glow at the bubble core
+    waterEdgeBlur: 0.6, // rim blur (dissolves the sphere's hard ring)
+    waterDepth: 2.5,    // depth attenuation (like repulsionDepth)
+    enableRepulsionFX: true, // repulsion kill switch (inactive here: radius 0)
+    // --- CLICK WAVE (swell -> deflate -> wave, overlays the glitch) ---
+    clickWave: true,
+    waterWaveStrength: 1.5,
+    waterWaveSpeed: 550,  // wave expansion speed (world units/s)
+    // --- "WAKE UP, NEO" INTRO ---
+    introEnabled: true,  // false = direct start
+    wakeupName: 'Neo',
+    // introMessages: ['Wake up, {name}...', '...'], // override the movie script
+    introCharDelay: 90,   // typing speed (ms/character, auto jitter)
+    introHoldDelay: 1600, // pause between lines (ms)
+    introLayerRamp: true, // layers lit one by one, back to front
+    introLayerDelay: 700, // (with layers: 1 the ramp has a single step — raise
+    //                       'layers' to watch the depth build up)
 });
 ```
+This configuration will give you a classic one layer matrix. Like in matrix 1 movie.
 
 ---
 
