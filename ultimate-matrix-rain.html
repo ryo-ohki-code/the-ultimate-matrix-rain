@@ -1574,11 +1574,11 @@
             glyphAlphaCutoff: 0.05, // low glyph cutout threshold
             glyphEdgeSoftness: 0.3, // smoothstep ramp width above the threshold
             // --- LAYER
-            layers: 1, // limit: 11
+            layers: 8, // limit: 11
             volumeHeight: 1200,
-            frontLayerSize: 20,
+            frontLayerSize: 180,
             sizeRatio: 0.6,
-            frontOpacity: 1,
+            frontOpacity: 0.2,
             // --- TAIL
             matrixColor: 0x19e88e, // ghost white "#3ff3ee3" , flash green 0x00ff44 , blue 0x0088ff, purple 0x6600cc, ice 0xee0f0, matrix green 0x00ff64
             tailLength: 18,
@@ -1601,7 +1601,7 @@
             speedVariationParallax: 0, // 0 = all layers | 0.3 = damped background
             // --- SPACING (0.8 = legacy; lower = tighter grid)
             glyphSpacingX: 0.55, // between columns
-            glyphSpacingY: 0.55, // inside a column (fills the gaps of 1-layer configs)
+            glyphSpacingY: 0.75, // inside a column (fills the gaps of 1-layer configs)
             // --- BLOOM
             bloomStrength: 2,
             bloomRadius: 0.4,
@@ -1628,7 +1628,7 @@
             destructAlphaBoost: 0.8,  // minimum flash opacity against the faded tail
             // --- RAIN DENSITY
             layerRainPerc: 0.7,    // fraction of columns raining at once (0..1)
-            layerDensityRamp: 1, // 1 = exponential growth | 0 = flat count (= layer 0)
+            layerDensityRamp: 0.8, // 1 = exponential growth | 0 = flat count (= layer 0)
             repulsionRadius: 0, // size of the mouse fluid repulsion bubble
             repulsionDepth: 0,   // force fades to 0% by this layer
             // --- WATER FX — spherical lens (takes priority over repulsion) ---
