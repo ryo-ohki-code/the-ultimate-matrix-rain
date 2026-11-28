@@ -1,0 +1,1661 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>THE ULTIMATE MATRIX RAIN V9</title>
+    <!-- ============================================================
+         CONTROL PANEL (dev / playground)
+         1. Uncomment the <script> line below
+         2. Set controlPanel: true in the config at the bottom of the page
+         The panel is fully self-contained (CSS injected by the .js):
+         left commented out, this file stays pure rain code.
+         ============================================================ -->
+    <!-- <script src="control-panel.js"></script> -->
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Courier New', monospace;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        #matrix1 {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+
+        #boot-sequence {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #0f0;
+            font-size: 14px;
+            text-align: center;
+            z-index: 100;
+            transition: opacity 0.3s ease-out;
+            pointer-events: none;
+            text-shadow: 0 0 5px #0f0;
+        }
+
+        .overlay {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            color: rgba(0, 255, 100, 0.5);
+            font-size: 12px;
+            z-index: 10;
+            text-align: right;
+            pointer-events: none;
+        }
+
+        .scanlines {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%);
+            background-size: 100% 4px;
+            z-index: 20;
+            pointer-events: none;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+
+<body>
+    <div id="matrix1"></div>
+
+    <div class="scanlines"></div>
+    <div id="boot-sequence">LOADING MATRIX<br>[ DOUBLE-TAP TO WARP ]</div>
+    <div class="overlay">
+        THE ULTIMATE MATRIX RAIN V9<br>
+        WATER FX + LIVING TAILS<br>
+        RENDER: 2.5D WEBGL
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        class MatrixRain {
+            constructor(containerId, options = {}) {
+                this.container = document.getElementById(containerId);
+
+                if (!this.container) throw new Error(`Container #${containerId} not found.`);
+
+                this.config = {
+                    layers: 8,
+                    volumeHeight: 1200,
+                    frontLayerSize: 250,
+                    sizeRatio: 0.6,
+                    frontOpacity: 0.1,
+                    matrixColor: 0x44ff88, // ghost white "#3ff3ee3" , flash green 0x00ff44
+                    tailLength: 25,
+                    tailParallax: 0.5, // 0 = uniform tail lengths | 1 = full exponential compensation (1/sizeRatio^layer)
+                    tailFade: 1.0, // alpha fade along the tail (anti-saturation)
+                    repositionDrops: true, // each drop respawns at a random X on every pass
+                    // --- LANE JITTER ---
+                    // Random lateral offset of a column inside its lane, as a
+                    // fraction of the lane width (0..1).
+                    //   0    = perfect rail, the column falls dead-center in its lane
+                    //   0.15 = slight organic play (±7.5%), columns stay readable
+                    //   0.7  = loose "dancing" columns (±35%)
+                    // null (default) = auto: 0 with a single layer (misalignment is
+                    // most visible there), otherwise 0.7 to keep the multi-layer look.
+                    slotJitter: null,
+                    charRerollRate: 1.0, // how often characters regenerate
+                    // 0 = frozen | 1 = new characters every pass
+                    // 0.3 = each character refreshes about 1 pass out of 3
+
+                    // --- TAIL SCRAMBLE ("adjusting variables") ---
+                    // Movie detail: after the head writes, most tail glyphs stay
+                    // stable, but on SOME columns SOME glyphs adjust from time to
+                    // time — a quick scramble burst, then the glyph SETTLES on a
+                    // new character for 1-3 s, then bursts again. Different from
+                    // charRerollRate (changes between passes) and from the red
+                    // errors (continuous scramble). Selection = column hash +
+                    // glyph hash (stable over time); each glyph has its own cycle
+                    // period, so nothing looks synchronized. The head's decrypt
+                    // scramble zone is excluded. Lives in the fragment shader
+                    // where charIdx is decided: zero impact on the rain math.
+                    tailScrambleRate: 0,      // fraction of columns affected (0..1). 0 = off
+                    tailScrambleDensity: 0.3, // fraction of glyphs affected on those columns (0..1)
+                    tailScrambleBurst: 0.15,  // fraction of the cycle spent scrambling (0..0.9)
+                    //                           (period 1.2-3.4 s per glyph -> burst ~0.2-0.5 s)
+                    enableMoveFX: true,  // camera sway (mouse + touch slide)
+                    enableClickFX: true, // click/tap glitch + double-click FOV warp
+                    baseDropSpeed: 250,
+                    speedParallax: 45,
+                    // --- PER-COLUMN SPEED VARIATION ---
+                    // In the movie some columns visibly fall faster or slower
+                    // than their neighbors. A small built-in jitter already
+                    // exists (+0..25 u/s, kept as is); this adds BOLD deviations
+                    // on a fraction of columns picked at build time. Speed is a
+                    // per-column attribute (dropData.x) that also drives
+                    // lap/reposition/reroll, so this stays consistent by
+                    // construction and never touches the shader.
+                    // Requires rebuild() (like baseDropSpeed).
+                    speedVariationRate: 0,     // fraction of "free" columns (0..1). 0 = off
+                    speedVariationAmount: 0.35,// max deviation, ±35% of the column speed
+                    speedVariationParallax: 0, // per-layer attenuation of the deviation:
+                    //   effective amount = amount * max(0, 1 - layer * this)
+                    //   0 = all layers at full strength | 0.3 = layer 1 at 70%,
+                    //   layer 2 at 40%... | 1/(layers-1) = dies exactly on the last layer.
+                    //   Note: the deviation is multiplicative, so the ABSOLUTE gap
+                    //   already shrinks with speedParallax; this also damps the RELATIVE gap.
+
+                    // --- GLYPH SPACING (glyphSpacingX/Y) ---
+                    // Spacing = pixelSize * factor. pixelSize is in SCREEN PIXELS
+                    // while spacing lives in WORLD UNITS, so at layer-0 depth a
+                    // glyph covers only ~0.5 world unit per pixel: 0.8 leaves
+                    // ~55% empty space. With 8 layers the background fills it in;
+                    // with 1 layer the gaps show. Lower toward 0.5 for a tight
+                    // grid. Spacing stays proportional to pixelSize (which
+                    // shrinks per layer via sizeRatio), so the per-layer 3D logic
+                    // is untouched — only the factor is configurable.
+                    // Performance: particle count scales with 1/(X*Y),
+                    // e.g. 0.4/0.4 = 4x more particles.
+                    glyphSpacingX: 0.8, // horizontal spacing between columns
+                    glyphSpacingY: 0.8, // vertical spacing inside a column
+                    bloomStrength: 2.2,
+                    bloomRadius: 0.5,
+                    bloomThreshold: 0.15,
+                    // --- BRIGHTNESS GRADIENT ---
+                    // Fraction of the tail over which brightness decays. In
+                    // practice it controls how much of the line stays above the
+                    // bloom threshold: 0 = only the head blooms, 1 = the gradient
+                    // spans the whole line (bloom everywhere). The legacy name
+                    // 'gradientSize' is still accepted (backward compatibility).
+                    bloomGradientSize: 0.6,
+
+                    maxPanX: 85,
+                    maxPanY: 20,
+
+                    errorRate: 0.001,      // chance for a totally red line
+                    errorRateGlitchingChar: 0.5,
+                    partialErrorRate: 0.0001,    // 1.5% chance for a PARTIAL repairing line
+                    partialErrorSize: 0.4,     // 35% of the line is red during the glitch
+                    errorColor: 0xff0000,  // pure red
+
+                    // --- DECRYPT HEAD (flash at the bottom of the line) ---
+                    // Note: the bloom pass (strength/radius/threshold) is GLOBAL
+                    // to the frame; what differentiates each effect's bloom is
+                    // its emissive intensity: the further 'strength' exceeds
+                    // bloomThreshold, the more it blooms.
+                    decryptColor: 0xffffff,   // decrypt flash color
+                    decryptStrength: 1.5,     // emissive intensity (drives its bloom). <1 = calm
+                    decryptMix: 0.8,          // 0 = line color, 1 = pure decryptColor
+                    decryptFlashSize: 0.2,    // flash length (in characters)
+                    decryptScrambleSize: 1.5, // length of the scrambling zone (in characters)
+
+                    // --- DESTRUCT TAIL (flash at the top of the line) ---
+                    destructColor: 0xffffff,
+                    destructStrength: 1.8,
+                    destructMix: 0.8,
+                    destructFlashSize: 1.5,   // destruction flash length (in characters)
+                    destructAlphaBoost: 0.8,  // minimum flash opacity against the faded tail
+
+                    // --- RAIN DENSITY ---
+                    layerRainPerc: 1.0,   // fraction of columns raining at once (0..1, per layer)
+                    layerDensityRamp: 1.0, // how the line count grows across layers
+                    // 1 = natural exponential growth (dense back, sparse front)
+                    // 0 = same line count everywhere (that of layer 0)
+                    // in-between = softened curve
+
+                    repulsionRadius: 20, // size of the mouse fluid repulsion bubble
+                    repulsionDepth: 2.5,   // force fades to 0% by this layer
+
+                    // --- WATER FX (fluid mouse lens) ---
+                    // "Water" alternative to the repulsion: a SPHERICAL LENS.
+                    // Bell-shaped profile sin(pi*d/R): displacement is ZERO at
+                    // the center (top of the sphere), maximal at mid-radius,
+                    // zero at the rim — glyphs "flow around" the bubble instead
+                    // of being pushed away. At the center, magnification instead
+                    // (gl_PointSize only, pure visual zoom, vSize/tail math
+                    // untouched) plus glow feeding the bloom. The mouse position
+                    // is SMOOTHED every frame (wake effect) and the intensity
+                    // rises/falls with mouse activity (uMouseK).
+                    // PRIORITY: when water is active, the repulsion branch is
+                    // short-circuited in the shader — never both at once.
+                    // Everything runs AFTER the rain math (only pos.xy and
+                    // point size are touched).
+                    enableWaterFX: true, // kill switch (the effect also needs waterRadius > 0)
+                    waterRadius: 0,     // bubble radius (world units). 0 = off
+                    waterStrength: 12,  // spherical slide amplitude (keep subtle!)
+                    waterMagnify: 0.5,  // glyph magnification at the center (0 = off)
+                    waterGlow: 1.2,     // glow on touched glyphs (0 = none)
+                    waterEdgeBlur: 0,   // lens rim blur (0..1).
+                    //   Dissolves the hard ring at the sphere boundary: rim
+                    //   glyphs are individually defocused (9-tap blur on the
+                    //   atlas + slight opacity feather + slight size bleed),
+                    //   no post-processing. Bell profile centered on the rim,
+                    //   zero before mid-radius -> the center keeps its
+                    //   magnifier sharpness. 0 = off | 1 = wide blur spilling
+                    //   beyond the rim.
+                    waterDepth: 2.5,    // per-layer attenuation (same semantics as repulsionDepth)
+                    enableRepulsionFX: true, // repulsion kill switch (also needs repulsionRadius > 0)
+
+                    // --- CLICK WAVE (clickWave) ---
+                    // Three phases, like a pebble in water: the bubble SWELLS at
+                    // the click point (~0.25 s, same spherical lens as the
+                    // mouse), DEFLATES, and at the peak a ring WAVE travels
+                    // outward (crest + trough, exponential decay).
+                    // OVERLAYS the existing glitch/tear (same pointerdown, so it
+                    // needs enableClickFX; also gated by enableWaterFX).
+                    clickWave: false,
+                    waterWaveStrength: 1.5, // swell + wave amplitude
+                    waterWaveSpeed: 550,    // wave expansion speed (world units/s)
+
+                    // --- "WAKE UP, NEO" INTRO ---
+                    // Replays the opening screen of The Matrix: messages typed
+                    // letter by letter with human hesitation, blinking block
+                    // cursor, skippable with a click or any key. At the end
+                    // (introLayerRamp) the layers light up one by one FROM BACK
+                    // TO FRONT through a reveal curtain (uRevealMin uniform):
+                    // the final geometry is built upfront with the user config —
+                    // no rebuild, no volumeHeight jump, zero GPU cost.
+                    introEnabled: false,
+                    wakeupName: 'Neo',   // name injected into the default messages
+                    introMessages: null, // override: array of strings, '{name}' is replaced
+                    introCharDelay: 90,  // average delay per character (ms, auto jitter)
+                    introHoldDelay: 1600,// pause after each line (ms)
+                    introLayerRamp: true,// progressive layer reveal at the end
+                    introLayerDelay: 700,// delay between two layers (ms)
+
+                    // --- SOFT GLYPH CUTOUT (fixes invisible characters) ---
+                    // A hard threshold like `if (texColor.r < 0.3) discard;`
+                    // drops the WHOLE character when mipmapping softens it below
+                    // the threshold (thin glyphs, small point sizes): invisible
+                    // at rest, flickering as soon as the camera moves (sub-pixel
+                    // sampling oscillates around the threshold). Replaced with a
+                    // low threshold + smoothstep ramp, and the glyph brightness
+                    // is renormalized (softened => still bright).
+                    glyphAlphaCutoff: 0.05,  // low cutout threshold
+                    glyphEdgeSoftness: 0.3,  // ramp width above the threshold
+
+                    // --- DIAGNOSTIC ---
+                    // diagMode isolates the faulty stage when glyphs go missing:
+                    //   0 = normal rendering
+                    //   1 = solid squares (bypass texture/glyph)
+                    //       -> holes still there? the cause is vertex/raster, not the atlas
+                    //   2 = 1 + full alpha (bypass tail fades)
+                    //   3 = 2 + layerRainPerc forced to 100% + mouse FX off
+                    //   4 = 3 + glitch/tear off (NO displacement at all)
+                    //       -> holes still there? it's the grid/projection itself
+                    // Sampler X-ray (ALL particles shown, tail window/fades
+                    // ignored -> full grid):
+                    //   5 = raw sampler output: gray = texel brightness,
+                    //       RED = sample below the threshold (the "hole" the shader sees)
+                    //   6 = like 5 but sampled at LOD 0 (mip chain bypassed)
+                    //       -> red disappears? the mipmap chain is the culprit
+                    //   7 = atlas cell identity (R=column, G=row)
+                    //       -> a hole with a weird color = degenerate charIdx
+                    diagMode: 0,
+                    autoSway: 0,        // constant tiny camera oscillation (reveals
+                    //                     sub-pixel instabilities without moving the mouse)
+                    textureMipmaps: 1,  // 1 = mipmaps (default) | 0 = raw LinearFilter
+                    //                     (A/B toggle to compare atlas rendering)
+
+                    // --- CONTROL PANEL ---
+                    // false by default: the rain has NO dependency on the panel.
+                    // To enable: set true here + uncomment the <script
+                    // src="control-panel.js"> tag in the <head>.
+                    controlPanel: false,
+                    ...options
+                };
+
+                // Backward compatibility for the legacy name 'gradientSize'
+                if (options.gradientSize !== undefined && options.bloomGradientSize === undefined) {
+                    this.config.bloomGradientSize = options.gradientSize;
+                }
+                // Backward compatibility for the click wave's earlier option names
+                if (options.clickShock !== undefined && options.clickWave === undefined) {
+                    this.config.clickWave = options.clickShock;
+                }
+                if (options.shockStrength !== undefined && options.waterWaveStrength === undefined) {
+                    this.config.waterWaveStrength = options.shockStrength;
+                }
+                if (options.shockSpeed !== undefined && options.waterWaveSpeed === undefined) {
+                    this.config.waterWaveSpeed = options.shockSpeed;
+                }
+                // Safety clamps (0..100%)
+                this.config.layerRainPerc = Math.min(1, Math.max(0, this.config.layerRainPerc));
+                this.config.layerDensityRamp = Math.min(1, Math.max(0, this.config.layerDensityRamp));
+
+                // Lane jitter is resolved at use time (resolveSlotJitter), so
+                // that 'null' = auto survives live layer changes from the panel.
+
+                // Core State
+                this.mouse = new THREE.Vector2(0, 0);
+                this.targetMouse = new THREE.Vector2(0, 0);
+                this.lastTouch = null;
+
+                // Glitch & Warp State
+                this.glitchStrength = 0.0;
+                this.glitchWorldPos = new THREE.Vector2(0, 0);
+
+                // Water FX state — raw mouse target (the shader receives a
+                // smoothed version via animate() when water is active)
+                this.mouseWorldTarget = new THREE.Vector2(0, 0);
+                this.lastMoveTime = -10;
+
+                // Intro state
+                this.introActive = false;
+                this._introTimers = [];
+                this.lastClickTime = 0;
+                this.baseFOV = 60;
+                this.targetFOV = 60;
+
+                this.animate = this.animate.bind(this);
+                this.init();
+            }
+
+            init() {
+                this.width = this.container.clientWidth || window.innerWidth;
+                this.height = this.container.clientHeight || window.innerHeight;
+
+                this.scene = new THREE.Scene();
+                this.camera = new THREE.PerspectiveCamera(this.baseFOV, this.width / this.height, 1, 2000);
+                this.camera.position.set(0, 0, 400);
+                // Note: volumeHeight is recomputed in buildGeometry() (it
+                // depends on 'layers', which can change live via the panel).
+
+                this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+                this.renderer.setSize(this.width, this.height);
+                this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+                this.container.appendChild(this.renderer.domElement);
+
+                this.buildMaterial();
+                this.buildGeometry();
+                this.setupPostProcessing();
+                this.applyUniforms(); // sync config -> uniforms + bloom pass
+                this.bindEvents();
+
+                this.clock = new THREE.Clock();
+                this.prevTime = 0;
+                this.animate();
+
+                // Optional intro
+                if (this.config.introEnabled) this.startIntro();
+
+                // Optional control panel hook (zero dependency)
+                if (this.config.controlPanel) {
+                    if (window.MatrixControlPanel) {
+                        window.MatrixControlPanel.attach(this);
+                    } else {
+                        console.warn('[MatrixRain] controlPanel: true but control-panel.js '
+                            + 'is not loaded — uncomment the <script src="control-panel.js"> tag in the <head>.');
+                    }
+                }
+            }
+
+            // --- API used by the control panel (also handy from the console) ---
+            // resolveSlotJitter: null/undefined/<0 = auto (0 if single layer, else 0.7)
+            resolveSlotJitter() {
+                let sj = this.config.slotJitter;
+                if (sj === null || sj === undefined || sj < 0) {
+                    sj = (this.config.layers <= 1) ? 0.0 : 0.7;
+                }
+                return Math.min(1, Math.max(0, sj));
+            }
+
+            // Pushes the current config to the uniforms + bloom pass.
+            // Enough for everything that doesn't touch the geometry.
+            applyUniforms() {
+                const c = this.config, u = this.material.uniforms;
+                c.layerRainPerc = Math.min(1, Math.max(0, c.layerRainPerc));
+                u.uFrontOpacity.value = c.frontOpacity;
+                u.uTailLength.value = c.tailLength;
+                u.uSizeRatio.value = c.sizeRatio;
+                u.uTailParallax.value = c.tailParallax;
+                u.uTailFade.value = c.tailFade;
+                u.uCharRerollRate.value = c.charRerollRate;
+                u.uSlotJitter.value = this.resolveSlotJitter();
+                u.uReposition.value = c.repositionDrops ? 1.0 : 0.0;
+                u.uColor.value.setHex(c.matrixColor);
+                u.uErrorColor.value.setHex(c.errorColor);
+                u.uErrorRate.value = c.errorRate;
+                u.uErrorRateGlitchingChar.value = c.errorRateGlitchingChar;
+                u.uPartialErrorRate.value = c.partialErrorRate;
+                u.uPartialErrorSize.value = c.partialErrorSize;
+                u.uBloomGradientSize.value = c.bloomGradientSize;
+                u.uDecryptColor.value.setHex(c.decryptColor);
+                u.uDecryptStrength.value = c.decryptStrength;
+                u.uDecryptMix.value = c.decryptMix;
+                u.uDecryptFlashSize.value = c.decryptFlashSize;
+                u.uDecryptScrambleSize.value = c.decryptScrambleSize;
+                u.uDestructColor.value.setHex(c.destructColor);
+                u.uDestructStrength.value = c.destructStrength;
+                u.uDestructMix.value = c.destructMix;
+                u.uDestructFlashSize.value = c.destructFlashSize;
+                u.uDestructAlphaBoost.value = c.destructAlphaBoost;
+                u.uRainPerc.value = c.layerRainPerc;
+                // Tail scramble
+                u.uTailScrambleRate.value = c.tailScrambleRate;
+                u.uTailScrambleDensity.value = c.tailScrambleDensity;
+                u.uTailScrambleBurst.value = c.tailScrambleBurst;
+                // Water FX + click wave. The enableWaterFX / enableRepulsionFX
+                // kill switches act HERE (radius forced to 0 -> the shader
+                // short-circuits everything): the shader itself never changes.
+                u.uRepulsionRadius.value = c.enableRepulsionFX ? c.repulsionRadius : 0;
+                u.uRepulsionDepth.value = c.repulsionDepth;
+                u.uWaterRadius.value = c.enableWaterFX ? c.waterRadius : 0;
+                u.uWaterStrength.value = c.waterStrength;
+                u.uWaterMagnify.value = c.waterMagnify;
+                u.uWaterGlow.value = c.waterGlow;
+                u.uWaterEdgeBlur.value = c.waterEdgeBlur;
+                u.uWaterDepth.value = c.waterDepth;
+                u.uWaterWaveSpeed.value = c.waterWaveSpeed;
+                if (!c.enableWaterFX) u.uShock.value.w = 0; // kills a wave in flight
+                u.uGlyphCutoff.value = c.glyphAlphaCutoff;
+                u.uGlyphSoft.value = c.glyphEdgeSoftness;
+                u.uDiagMode.value = c.diagMode || 0;
+                if (this.bloomPass) {
+                    this.bloomPass.strength = c.bloomStrength;
+                    this.bloomPass.radius = c.bloomRadius;
+                    this.bloomPass.threshold = c.bloomThreshold;
+                }
+            }
+
+            // Recreates the atlas (new character draw / filter change)
+            refreshAtlas(newDraw = false) {
+                const old = this.material.uniforms.uTexture.value;
+                this.material.uniforms.uTexture.value = this.createTextAtlas(newDraw);
+                if (old) old.dispose();
+            }
+
+            // Rebuilds everything geometry-dependent (layers, sizes, density...)
+            rebuild() {
+                this.applyUniforms();
+                this.buildGeometry();
+            }
+
+            createTextAtlas(newDraw = false) {
+                const canvas = document.createElement('canvas');
+                canvas.width = 1024; canvas.height = 1024;
+                const ctx = canvas.getContext('2d', { alpha: false });
+                const gridSize = 16;
+                const cellSize = canvas.width / gridSize;
+                const chars = 'ﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+                // The random draw is MEMOIZED: recreating the atlas (e.g. the
+                // textureMipmaps toggle) redraws the SAME characters, so filters
+                // are compared on identical content. newDraw = true forces a new draw.
+                if (!this.atlasChars || newDraw) {
+                    this.atlasChars = Array.from({ length: gridSize * gridSize },
+                        () => chars[Math.floor(Math.random() * chars.length)]);
+                }
+
+                ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = `bold ${cellSize * 0.8}px monospace`;
+                ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+                for (let i = 0; i < gridSize * gridSize; i++) {
+                    const x = (i % gridSize) * cellSize + cellSize / 2;
+                    const y = Math.floor(i / gridSize) * cellSize + cellSize / 2;
+                    ctx.fillText(this.atlasChars[i], x, y);
+                }
+
+                this.atlasCanvas = canvas; // exposed for the panel's atlas inspector
+
+                const texture = new THREE.CanvasTexture(canvas);
+                // Diagnostic toggle. Mipmaps ON by default (stable minification);
+                // the fragment shader's soft cutout handles softened glyphs.
+                if ((this.config.textureMipmaps ?? 1) >= 0.5) {
+                    texture.minFilter = THREE.LinearMipMapLinearFilter;
+                } else {
+                    texture.minFilter = THREE.LinearFilter;
+                    texture.generateMipmaps = false;
+                }
+                return texture;
+            }
+
+            buildMaterial() {
+                this.material = new THREE.ShaderMaterial({
+                    uniforms: {
+                        // Soft glyph cutout
+                        uGlyphCutoff: { value: this.config.glyphAlphaCutoff },
+                        uGlyphSoft: { value: this.config.glyphEdgeSoftness },
+                        uDiagMode: { value: this.config.diagMode || 0 },
+                        uTime: { value: 0.0 },
+                        uTexture: { value: this.createTextAtlas() },
+                        uVolumeHeight: { value: this.config.volumeHeight },
+                        uFrontOpacity: { value: this.config.frontOpacity },
+                        uGlitch: { value: 0.0 },
+                        uGlitchPos: { value: new THREE.Vector2(0, 0) },
+                        uTailLength: { value: this.config.tailLength },
+                        uSizeRatio: { value: this.config.sizeRatio },
+                        uTailParallax: { value: this.config.tailParallax },
+                        uColor: { value: new THREE.Color(this.config.matrixColor) },
+                        uSpreadBase: { value: this.width * 1.8 },
+                        uReposition: { value: this.config.repositionDrops ? 1.0 : 0.0 },
+                        uSlotJitter: { value: this.resolveSlotJitter() },
+                        uCharRerollRate: { value: this.config.charRerollRate },
+                        uMouseWorld: { value: new THREE.Vector2(0, 0) },
+                        uRepulsionRadius: { value: this.config.repulsionRadius },
+                        uRepulsionDepth: { value: this.config.repulsionDepth },
+                        // Water FX (spherical lens) + click wave + intro curtain
+                        uWaterRadius: { value: this.config.enableWaterFX ? this.config.waterRadius : 0 },
+                        uWaterStrength: { value: this.config.waterStrength },
+                        uWaterMagnify: { value: this.config.waterMagnify },
+                        uWaterGlow: { value: this.config.waterGlow },
+                        uWaterEdgeBlur: { value: this.config.waterEdgeBlur },
+                        uWaterDepth: { value: this.config.waterDepth },
+                        uMouseK: { value: 0.0 }, // water intensity (fade in/out, driven by animate)
+                        uShock: { value: new THREE.Vector4(0, 0, -100, 0) }, // (x, y, t0, amplitude)
+                        uWaterWaveSpeed: { value: this.config.waterWaveSpeed },
+                        uRevealMin: { value: 0.0 }, // intro curtain: lowest visible layer (0 = all)
+                        uErrorRate: { value: this.config.errorRate },
+                        uErrorRateGlitchingChar: { value: this.config.errorRateGlitchingChar },
+                        uPartialErrorRate: { value: this.config.partialErrorRate },
+                        uPartialErrorSize: { value: this.config.partialErrorSize },
+                        uBloomGradientSize: { value: this.config.bloomGradientSize },
+                        uTailFade: { value: this.config.tailFade },
+                        uErrorColor: { value: new THREE.Color(this.config.errorColor) },
+                        // Separate decrypt / destruct flashes
+                        uDecryptColor: { value: new THREE.Color(this.config.decryptColor) },
+                        uDecryptStrength: { value: this.config.decryptStrength },
+                        uDecryptMix: { value: this.config.decryptMix },
+                        uDecryptFlashSize: { value: this.config.decryptFlashSize },
+                        uDecryptScrambleSize: { value: this.config.decryptScrambleSize },
+                        uDestructColor: { value: new THREE.Color(this.config.destructColor) },
+                        uDestructStrength: { value: this.config.destructStrength },
+                        uDestructMix: { value: this.config.destructMix },
+                        uDestructFlashSize: { value: this.config.destructFlashSize },
+                        uDestructAlphaBoost: { value: this.config.destructAlphaBoost },
+                        // Rain density
+                        uRainPerc: { value: this.config.layerRainPerc },
+                        // Tail scramble
+                        uTailScrambleRate: { value: this.config.tailScrambleRate },
+                        uTailScrambleDensity: { value: this.config.tailScrambleDensity },
+                        uTailScrambleBurst: { value: this.config.tailScrambleBurst }
+                    },
+                    vertexShader: `
+                        attribute float charIndex;
+                        attribute vec3 dropData; 
+                        attribute float aSize; 
+                        attribute vec2 aSlot; // (lane index, lane count of the layer)
+                        
+                        uniform float uTime;
+                        uniform float uGlitch;
+                        uniform vec2 uGlitchPos;
+                        uniform float uVolumeHeight;
+                        uniform float uSpreadBase;
+                        uniform float uReposition;
+                        uniform float uSlotJitter; // jitter amplitude inside the lane
+                        uniform float uCharRerollRate;
+                        uniform vec2 uMouseWorld;
+                        uniform float uRepulsionRadius;
+                        uniform float uRepulsionDepth;
+                        uniform float uRainPerc; // fraction of active columns per pass
+                        uniform float uDiagMode; // diagnostic mode (see config)
+                        // Water FX (spherical lens) + click wave + intro curtain
+                        uniform float uWaterRadius;
+                        uniform float uWaterStrength;
+                        uniform float uWaterMagnify;
+                        uniform float uWaterGlow;
+                        uniform float uWaterEdgeBlur;
+                        uniform float uWaterDepth;
+                        uniform float uMouseK;   // smoothed water intensity (0..1)
+                        uniform vec4 uShock;     // (x, y, t0, amplitude)
+                        uniform float uWaterWaveSpeed;
+                        uniform float uRevealMin; // lowest visible layer (intro curtain)
+                        
+                        varying float vCharIndex;
+                        varying vec3 vDropData;
+                        varying vec3 vPos;
+                        varying float vGlitch;
+                        varying float vSize;
+                        varying float vActive; // 1.0 = the column rains on this pass
+                        varying float vWaterGlow; // water/wave glow boost
+                        varying float vLensBlur;  // lens rim defocus
+                        
+                        void main() {
+                            float T = uTime * dropData.x + dropData.y;
+                            float lap = floor((T - uVolumeHeight * 0.5 + position.y) / uVolumeHeight);
+                            // Note: do NOT try to align the wrapped tail segment on the
+                            // head's lap ("lapVis"): when the head wraps the volume, the
+                            // still-visible tail would switch laps at once -> pop-in/out
+                            // at the bottom of the screen.
+
+                            float phase = fract(sin(position.x * 0.913 + position.y * 0.527 + position.z * 0.311) * 43758.5453);
+                            float effLap = floor((lap + phase) * uCharRerollRate);
+                            float reroll = fract(sin(effLap * 12.9898 + position.x * 0.731 + position.y * 0.517) * 43758.5453);
+                            vCharIndex = mod(charIndex + floor(reroll * 256.0), 256.0);
+                            
+                            vec3 pos = position;
+                            float colSeed = position.x * 0.0173 + position.z * 0.31;
+                            float rerollX = fract(sin(dot(vec2(lap, colSeed), vec2(12.9898, 78.233))) * 43758.5453);
+                            float spread = uSpreadBase + dropData.z * 300.0;
+                            
+                            // --- LANE-BASED RESPAWN (anti-overlap) ---
+                            // Each column owns an exclusive lane and respawns at a
+                            // random X INSIDE it (jitter up to ±35%, leaving a
+                            // guaranteed margin on both sides). Two columns of the
+                            // same layer can never overlap, and the distribution
+                            // stays even across the full width.
+                            float slotW = spread / aSlot.y;
+                            float slotX = (aSlot.x + 0.5 + (rerollX - 0.5) * uSlotJitter) * slotW - spread * 0.5;
+                            pos.x = mix(position.x, slotX, uReposition);
+                            
+                            // --- RAIN DENSITY (layerRainPerc) ---
+                            // Rolled per (column, pass), locked on the 'lap' counter
+                            // like the reroll: a "silent" column skips its whole
+                            // pass, no line ever vanishes mid-fall.
+                            float rainRoll = fract(sin(dot(vec2(lap, colSeed), vec2(45.164, 94.673))) * 43758.5453);
+                            vActive = step(rainRoll, uRainPerc);
+                            if (uDiagMode > 2.5) vActive = 1.0; // diag 3+: density forced to 100%
+
+                            // --- REVEAL CURTAIN (intro layer ramp) ---
+                            // Hides layers with index < uRevealMin. The final
+                            // geometry is already built: lighting a layer up just
+                            // means lowering this uniform (same mechanics as
+                            // layerRainPerc, zero cost, no rebuild, no
+                            // volumeHeight jump). 0 = everything visible.
+                            if (dropData.z < uRevealMin - 0.5) vActive = 0.0;
+                            
+                            vDropData = dropData; 
+                            vPos = position;
+                            vSize = aSize;
+                            
+                            // 1. Click Glitch Logic
+                            float d = distance(pos.xy, uGlitchPos);
+                            vGlitch = uGlitch * (0.2 + 0.8 * smoothstep(600.0, 0.0, d));
+                            if (uDiagMode > 3.5) vGlitch = 0.0; // diag 4: no displacement at all
+                            
+                            float band = floor(position.y / 45.0);
+                            float tear = fract(sin(band * 91.7 + floor(uTime * 24.0) * 13.3) * 43758.5453) - 0.5;
+                            pos.x += tear * 90.0 * vGlitch;
+                            
+                            // 2. Mouse FX (depth-aware)
+                            // --- DIVISION-BY-ZERO GUARD (a classic source of
+                            // invisible characters) ---
+                            // smoothstep(a, b, x) is UNDEFINED in GLSL when a == b:
+                            // t = (x-a)/(b-a) -> division by zero -> NaN/Inf
+                            // depending on the driver. With both radius and depth
+                            // at 0, pos.x/pos.y could become NaN -> the point is
+                            // NOT rasterized: invisible character regardless of its
+                            // glyph. Hence: the effects only run when active, and
+                            // their smoothstep bounds are clamped away from zero.
+                            float layer = dropData.z;
+                            vWaterGlow = 0.0;
+                            vLensBlur = 0.0;
+                            float sizeBoost = 1.0; // lens magnification (gl_PointSize only)
+
+                            // --- SPHERICAL LENS (water, takes priority) ---
+                            // Glyphs are NOT pushed away from the center. Bell
+                            // profile sin(pi*d/R) -> displacement is ZERO at the
+                            // center (top of the sphere), maximal at mid-radius,
+                            // zero at the rim: glyphs "flow around" the bubble.
+                            // At the center, magnification (sizeBoost) + glow
+                            // (vWaterGlow) instead. uMouseWorld is smoothed and
+                            // uMouseK faded by animate(). Same NaN guard on depth.
+                            // vLensBlur = rim defocus (bell centered on the
+                            // boundary, zero before mid-radius, spilling beyond
+                            // the rim per uWaterEdgeBlur) — dissolves the hard
+                            // ring while the center stays sharp.
+                            if (uWaterRadius > 0.5 && uDiagMode < 2.5) {
+                                float depthFactor = 1.0 - smoothstep(0.0, max(uWaterDepth, 0.001), layer);
+                                float k = uMouseK * depthFactor;
+                                vec2 dm = pos.xy - uMouseWorld;
+                                float ndRaw = length(dm) / uWaterRadius;
+                                float nd = min(ndRaw, 1.0);
+                                float bulge  = sin(nd * 3.14159265);       // slide (mid-radius)
+                                float center = exp(-nd * nd * 4.0);        // bubble core
+                                pos.xy += normalize(dm + vec2(1e-4)) * bulge * uWaterStrength * k;
+                                sizeBoost += center * uWaterMagnify * k;
+                                vWaterGlow += center * uWaterGlow * k;
+                                if (uWaterEdgeBlur > 0.001) {
+                                    float edge = smoothstep(0.45, 0.8, ndRaw)
+                                               * (1.0 - smoothstep(0.9, 1.0 + uWaterEdgeBlur * 0.7, ndRaw));
+                                    vLensBlur = max(vLensBlur, edge * uWaterEdgeBlur * k);
+                                }
+                            }
+                            // Legacy repulsion: only runs when water is INACTIVE
+                            // (short-circuit -> the two effects never interfere).
+                            else if (uRepulsionRadius > 0.5 && uDiagMode < 2.5) {
+                                float depthFactor = 1.0 - smoothstep(0.0, max(uRepulsionDepth, 0.001), layer);
+                                float distToMouse = distance(pos.xy, uMouseWorld);
+                                float repulsion = smoothstep(uRepulsionRadius, 0.0, distToMouse) * depthFactor;
+                                pos.x += sign(pos.x - uMouseWorld.x) * repulsion * 35.0;
+                                pos.y += sign(pos.y - uMouseWorld.y) * repulsion * 35.0;
+                            }
+
+                            // --- CLICK WAVE (clickWave), 3 phases ---
+                            // Like a pebble in water:
+                            //   1. the bubble SWELLS at the click point (sine
+                            //      bell, ~0.5 s, same spherical lens as the mouse)
+                            //   2. it DEFLATES...
+                            //   3. ...and at the swell peak, a ring WAVE travels
+                            //      outward: crest + trough (cosine under a
+                            //      gaussian envelope), exponential decay.
+                            // OVERLAYS the glitch tear (displacements add up).
+                            if (uShock.w > 0.001 && uDiagMode < 2.5) {
+                                float st = uTime - uShock.z;
+                                if (st > 0.0 && st < 4.0) {
+                                    vec2 ds = pos.xy - uShock.xy;
+                                    float dd = length(ds);
+                                    vec2 dir = normalize(ds + vec2(1e-4));
+                                    float bubbleR = max(uWaterRadius, 110.0); // fallback when waterRadius is 0
+
+                                    // 1+2: swell / deflate (0 -> 1 -> 0 over 0.5 s)
+                                    float swellT = 0.5;
+                                    if (st < swellT) {
+                                        float swell = sin(st / swellT * 3.14159265) * uShock.w;
+                                        float ndRaw = dd / bubbleR;
+                                        float nd = min(ndRaw, 1.0);
+                                        float bulge  = sin(nd * 3.14159265);
+                                        float center = exp(-nd * nd * 4.0);
+                                        pos.xy += dir * bulge * uWaterStrength * 0.9 * swell;
+                                        sizeBoost += center * uWaterMagnify * 0.7 * swell;
+                                        vWaterGlow += center * uWaterGlow * 0.8 * swell;
+                                        if (uWaterEdgeBlur > 0.001) {
+                                            float edge = smoothstep(0.45, 0.8, ndRaw)
+                                                       * (1.0 - smoothstep(0.9, 1.0 + uWaterEdgeBlur * 0.7, ndRaw));
+                                            vLensBlur = max(vLensBlur, edge * uWaterEdgeBlur * min(swell, 1.0));
+                                        }
+                                    }
+
+                                    // 3: the wave launches at the swell peak
+                                    float wt = st - swellT * 0.5;
+                                    if (wt > 0.0) {
+                                        float rr = wt * uWaterWaveSpeed;
+                                        float env = exp(-abs(dd - rr) * 0.015) * exp(-wt * 1.4) * uShock.w;
+                                        float ripple = cos((dd - rr) * 0.045); // crest + trough
+                                        pos.xy += dir * env * ripple * uWaterStrength * 1.4;
+                                        vWaterGlow += env * max(ripple, 0.0) * 1.2;
+                                    }
+                                }
+                            }
+                            
+                            vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                            gl_Position = projectionMatrix * mvPosition;
+                            // sizeBoost = lens magnification (pure visual zoom of
+                            // the sprite; vSize stays the raw attribute, so the
+                            // fragment's tail math is UNTOUCHED).
+                            // A defocused glyph also bleeds slightly in size.
+                            gl_PointSize = aSize * (sizeBoost + vLensBlur * 0.15);
+                        }
+                    `,
+                    fragmentShader: `
+                        uniform sampler2D uTexture; 
+                        uniform float uTime; 
+                        uniform float uVolumeHeight;
+                        uniform float uFrontOpacity;
+                        uniform float uTailLength;
+                        uniform float uSizeRatio;
+                        uniform float uTailParallax;
+                        uniform vec3 uColor;
+                        uniform vec3 uErrorColor;
+                        uniform float uErrorRate;
+                        uniform float uErrorRateGlitchingChar;
+                        uniform float uPartialErrorRate;
+                        uniform float uPartialErrorSize;
+                        uniform float uBloomGradientSize;
+                        uniform float uTailFade;
+                        uniform vec3 uDecryptColor;
+                        uniform float uDecryptStrength;
+                        uniform float uDecryptMix;
+                        uniform float uDecryptFlashSize;
+                        uniform float uDecryptScrambleSize;
+                        uniform vec3 uDestructColor;
+                        uniform float uDestructStrength;
+                        uniform float uDestructMix;
+                        uniform float uDestructFlashSize;
+                        uniform float uDestructAlphaBoost;
+                        uniform float uGlyphCutoff; // low glyph cutout threshold
+                        uniform float uGlyphSoft;   // smoothstep ramp width
+                        uniform float uDiagMode;    // diagnostic mode
+                        // Tail scramble ("adjusting variables")
+                        uniform float uTailScrambleRate;
+                        uniform float uTailScrambleDensity;
+                        uniform float uTailScrambleBurst;
+
+                        varying float vCharIndex; 
+                        varying vec3 vDropData; 
+                        varying vec3 vPos;
+                        varying float vGlitch;
+                        varying float vSize;
+                        varying float vActive;
+                        varying float vWaterGlow; // water/wave glow boost
+                        varying float vLensBlur;  // lens rim defocus
+
+                        // Atlas sample in cell coordinates
+                        // (p = 0..1 position inside the character's cell).
+                        vec4 atlasSample(vec2 p, float col, float row, float cells) {
+                            return texture2D(uTexture, vec2((col + p.x) / cells, 1.0 - (row + p.y) / cells));
+                        }
+                        
+                        void main() {
+                            if (vActive < 0.5) discard; // column silent on this pass
+                            vec2 ptUV = gl_PointCoord; 
+                            float cols = 16.0; 
+                            float charIdx = vCharIndex;
+                            
+                            // Matrix Error Seeds
+                            float colSeed = fract(sin(vDropData.y * 12.9898) * 43758.5453);
+                            bool isTotalError = colSeed < uErrorRate;
+                            bool isPartialError = colSeed > uErrorRate && colSeed < (uErrorRate + uPartialErrorRate);
+                            float partialGlitch = 0.0;
+                            
+                            float speed = vDropData.x; 
+                            float offset = vDropData.y;
+                            float layer = vDropData.z;
+                            
+                            float headY = (uVolumeHeight / 2.0) - mod(uTime * speed + offset, uVolumeHeight);
+                            
+                            // Tail stretches UPWARDS above the head
+                            float dist = vPos.y - headY; 
+                            if (dist < -50.0) dist += uVolumeHeight; 
+                            
+                            float tailBoost = pow(uSizeRatio, -layer * uTailParallax);
+                            float physicalTail = vSize * uTailLength * tailBoost;
+                            physicalTail = min(physicalTail, uVolumeHeight * 0.7);
+                            
+                            // --- 1. DECRYPTING HEAD SCRAMBLE ---
+                            if (dist >= 0.0 && dist < vSize * uDecryptScrambleSize) {
+                                charIdx = mod(charIdx + floor(uTime * 60.0), 256.0);
+                            }
+                            
+                            // 2. Matrix Errors
+                            if (isTotalError) {
+                                float charSeed = fract(sin(vPos.y * 12.9898 + colSeed * 78.233) * 43758.5453);
+                                if (charSeed < uErrorRateGlitchingChar) {
+                                    charIdx = mod(charIdx + floor(uTime * 80.0), 256.0);
+                                }
+                            }
+                            if (isPartialError) {
+                                float repairPulse = fract(uTime * 0.3 + colSeed * 10.0);
+                                float normDist = dist / physicalTail;
+                                if (abs(normDist - repairPulse) < (uPartialErrorSize * 0.5)) {
+                                    partialGlitch = 1.0;
+                                    charIdx = mod(charIdx + floor(uTime * 80.0), 256.0);
+                                }
+                            }
+
+                            // --- TAIL SCRAMBLE ("adjusting variables") ---
+                            // On a fraction of columns (uTailScrambleRate), a
+                            // fraction of glyphs (uTailScrambleDensity) follows
+                            // its own cycle: a quick scramble BURST, then the
+                            // glyph SETTLES on a NEW character (different every
+                            // cycle) for the rest of the period (1.2-3.4 s per
+                            // glyph, offset phases -> nothing looks synced).
+                            // The head's decrypt scramble zone is excluded.
+                            if (uTailScrambleRate > 0.001 && dist >= vSize * uDecryptScrambleSize) {
+                                float lineRoll = fract(sin(colSeed * 91.317) * 43758.5453);
+                                if (lineRoll < uTailScrambleRate) {
+                                    float gSeed = fract(sin(dot(vPos.xy, vec2(12.9898, 78.233))) * 43758.5453);
+                                    if (gSeed < uTailScrambleDensity) {
+                                        float period = mix(1.2, 3.4, fract(gSeed * 7.13));
+                                        float t = uTime / period + gSeed * 17.0;
+                                        float cycle = floor(t);
+                                        float phase = fract(t);
+                                        if (phase < uTailScrambleBurst) {
+                                            // burst: fast scroll
+                                            charIdx = mod(charIdx + floor(uTime * 45.0), 256.0);
+                                        } else {
+                                            // rest: new stable glyph, re-rolled every cycle
+                                            float pick = fract(sin(cycle * 12.9898 + gSeed * 78.233) * 43758.5453);
+                                            charIdx = mod(charIdx + floor(pick * 256.0), 256.0);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (vGlitch > 0.02) {
+                                float r = fract(sin(vPos.x * 12.9898 + vPos.y * 78.233) * 43758.5453);
+                                if (r < vGlitch) { charIdx = mod(charIdx + floor(uTime * 120.0) + vPos.y, 256.0); }
+                            }
+
+                            // Defensive snap — guarantees an INTEGER cell index
+                            // (a fractional charIdx would straddle two cells and
+                            // mostly sample the black gap between glyphs).
+                            charIdx = mod(floor(charIdx + 0.5), 256.0);
+                            float row = floor(charIdx / cols);
+                            float col = mod(charIdx, cols);
+                            vec2 uv = vec2((col + ptUV.x) / cols, 1.0 - (row + ptUV.y) / cols);
+                            vec4 texColor = texture2D(uTexture, uv);
+
+                            // --- LENS RIM BLUR (waterEdgeBlur) ---
+                            // Multi-tap is the only way to truly blur a sprite
+                            // whose texture has steep gradients: 9-tap gaussian
+                            // mini-kernel, radius proportional to vLensBlur (up to
+                            // ~18% of the cell). Every sample is CLAMPED inside
+                            // the cell (3% padding) so it never bleeds onto
+                            // neighboring atlas characters. Zero cost outside the
+                            // rim band (branch).
+                            if (vLensBlur > 0.01) {
+                                float rad = vLensBlur * 0.18;
+                                vec2 lo = vec2(0.03), hi = vec2(0.97);
+                                vec2 dg = vec2(rad, rad) * 0.7071;
+                                texColor = atlasSample(clamp(ptUV, lo, hi), col, row, cols) * 0.28
+                                    + ( atlasSample(clamp(ptUV + vec2( rad, 0.0), lo, hi), col, row, cols)
+                                      + atlasSample(clamp(ptUV + vec2(-rad, 0.0), lo, hi), col, row, cols)
+                                      + atlasSample(clamp(ptUV + vec2(0.0,  rad), lo, hi), col, row, cols)
+                                      + atlasSample(clamp(ptUV + vec2(0.0, -rad), lo, hi), col, row, cols) ) * 0.13
+                                    + ( atlasSample(clamp(ptUV + dg,               lo, hi), col, row, cols)
+                                      + atlasSample(clamp(ptUV - dg,               lo, hi), col, row, cols)
+                                      + atlasSample(clamp(ptUV + vec2(dg.x,-dg.y), lo, hi), col, row, cols)
+                                      + atlasSample(clamp(ptUV - vec2(dg.x,-dg.y), lo, hi), col, row, cols) ) * 0.05;
+                            }
+
+                            // --- SAMPLER X-RAY (diag 5/6/7) ---
+                            // Shows ALL particles (tail window and fades ignored)
+                            // to inspect exactly what the shader sees.
+                            if (uDiagMode > 4.5) {
+                                vec3 dbg;
+                                if (uDiagMode < 5.5) {
+                                    // 5: raw sampler output. RED = below threshold.
+                                    dbg = (texColor.r <= uGlyphCutoff)
+                                        ? vec3(0.9, 0.05, 0.05) : vec3(texColor.r);
+                                } else if (uDiagMode < 6.5) {
+                                    // 6: bias -10 => forces ~LOD 0, mip chain bypassed.
+                                    float r0 = texture2D(uTexture, uv, -10.0).r;
+                                    dbg = (r0 <= uGlyphCutoff)
+                                        ? vec3(0.9, 0.05, 0.05) : vec3(r0);
+                                } else {
+                                    // 7: cell identity (R=column, G=row).
+                                    dbg = vec3((col + 0.5) / 16.0, (row + 0.5) / 16.0, 0.35);
+                                }
+                                gl_FragColor = vec4(dbg, 1.0);
+                                return;
+                            }
+
+                            // --- SOFT CUTOUT (fixes "invisible characters") ---
+                            // A hard "if (texColor.r < 0.3) discard;" throws the
+                            // WHOLE glyph away when mipmapping softens it (64px
+                            // atlas -> ~20px points): invisible at rest, flickering
+                            // while the camera moves (sub-pixel sampling oscillates
+                            // around the threshold). Instead: low threshold + ramp,
+                            // and brightness renormalization (a softened glyph
+                            // climbs back toward ~1.0 instead of staying dim).
+                            // For rim glyphs (vLensBlur) the ramp widens and the
+                            // threshold drops, completing the defocus. Zero cost
+                            // outside the bubble (vLensBlur = 0 -> same formula).
+                            float lensCut = uGlyphCutoff * (1.0 - vLensBlur * 0.5);
+                            float glyph = smoothstep(lensCut, lensCut + uGlyphSoft + vLensBlur * 0.35, texColor.r);
+                            // Diag 1+: solid squares (full texture bypass).
+                            // If holes persist here, the cause is vertex/raster,
+                            // not the atlas or the glyph cutout.
+                            if (uDiagMode > 0.5) glyph = 1.0;
+                            if (glyph <= 0.001) discard;
+                            
+                            vec3 activeColor = uColor;
+                            if (isTotalError) activeColor = uErrorColor;
+                            if (partialGlitch > 0.0) activeColor = mix(uColor, uErrorColor, 0.85);
+
+                            vec3 color = vec3(0.0); 
+                            float alpha = 0.0;
+                            
+                            float headLength = vSize * uDecryptFlashSize;           
+                            float destroyLength = vSize * uDestructFlashSize;
+                            
+                            if (dist >= 0.0 && dist < physicalTail) {
+                                // --- ANTI-SATURATION FADE ---
+                                // Alpha decays along the whole tail, so only the
+                                // head + upper body dominate visually. Keeping
+                                // alpha=1.0 over the full stroke would saturate
+                                // the screen under additive blending.
+                                float solidAlpha = smoothstep(physicalTail, physicalTail - (vSize * 2.0), dist);
+                                float fadedAlpha = smoothstep(physicalTail, 0.0, dist);
+                                alpha = mix(solidAlpha, fadedAlpha, uTailFade);
+                                
+                                if (dist < headLength) { 
+                                    // --- DECRYPT HEAD, separate bloom ---
+                                    // Emissive intensity directly drives how much
+                                    // the head feeds the global bloom pass.
+                                    color = mix(activeColor, uDecryptColor, uDecryptMix) * uDecryptStrength; 
+                                } 
+                                else { 
+                                    // --- BRIGHTNESS GRADIENT (bloomGradientSize) ---
+                                    // Portion of the line over which brightness
+                                    // decays, hence how much stays above the
+                                    // bloom threshold.
+                                    float fadeFactor = clamp(dist / (physicalTail * uBloomGradientSize), 0.0, 1.0);
+                                    color = mix(activeColor, activeColor * 0.15, fadeFactor); 
+                                }
+                                
+                                // --- DESTRUCT TAIL FLASH, separate bloom ---
+                                float tailEndDist = physicalTail - dist;
+                                if (tailEndDist > 0.0 && tailEndDist < destroyLength) {
+                                    float destroyFade = 1.0 - (tailEndDist / destroyLength);
+                                    vec3 flashColor = mix(activeColor, uDestructColor, uDestructMix) * uDestructStrength;
+                                    color = mix(color, flashColor, destroyFade * destroyFade);
+                                    
+                                    alpha = max(alpha, destroyFade * uDestructAlphaBoost);
+                                }
+                            } else { 
+                                discard; 
+                            }
+                            
+                            if (layer < 0.5) { alpha *= uFrontOpacity; } 
+                            else { alpha *= (1.0 - (layer * 0.15)); }
+
+                            // --- WATER / WAVE GLOW ---
+                            // Glyphs in the mouse wake (or crossed by the click
+                            // ring) light up: the emissive boost rises above
+                            // bloomThreshold and feeds the bloom, exactly like the
+                            // decrypt/destruct heads. Defocused rim glyphs also
+                            // fade slightly (feather) so the boundary dissolves.
+                            alpha *= 1.0 - vLensBlur * 0.35;
+                            if (vWaterGlow > 0.001) {
+                                color += activeColor * vWaterGlow;
+                                alpha = min(1.0, alpha + vWaterGlow * 0.35);
+                            }
+
+                            if (vGlitch > 0.02) {
+                                float flicker = step(0.5, fract(uTime * 18.0 + vPos.y * 0.02));
+                                color = mix(color, vec3(1.0, 0.25, 0.35) * 1.5, vGlitch * 0.6 * flicker);
+                                alpha = min(1.0, alpha + vGlitch * 0.3 * flicker);
+                            }
+
+                            // Diag 2+: fade bypass (full alpha, floor color).
+                            // If holes persist here, the cause is the dist window /
+                            // vActive / the point position itself.
+                            if (uDiagMode > 1.5) { alpha = 1.0; color = max(color, uColor * 0.6); }
+
+                            gl_FragColor = vec4(color * glyph, alpha);
+                        }
+                    `,
+                    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+                });
+
+            }
+
+            // Geometry half of the build, replayable live by the control
+            // panel (layers, sizes, density, speeds...).
+            buildGeometry() {
+                // Dispose any previous geometry (rebuild)
+                if (this.points) {
+                    this.scene.remove(this.points);
+                    this.points.geometry.dispose();
+                    this.points = null;
+                }
+
+                // volumeHeight depends on the layer count -> recomputed here
+                const farthestDist = 400 + (this.config.layers - 1) * 150;
+                const visibleHeightAtBack = 2 * farthestDist * Math.tan(THREE.MathUtils.degToRad(this.baseFOV / 2));
+                this.config.volumeHeight = visibleHeightAtBack * 1.1 + this.config.maxPanY * 2;
+                this.material.uniforms.uVolumeHeight.value = this.config.volumeHeight;
+
+                const slotJitter = this.resolveSlotJitter();
+
+                let totalParticles = 0;
+                const layerData = [];
+
+                // "Flat" reference = layer-0 column count.
+                // Spacing = pixelSize * glyphSpacingX/Y factor — clamped at
+                // 0.25 as a performance guard.
+                const spacingX = Math.max(0.25, this.config.glyphSpacingX);
+                const spacingY = Math.max(0.25, this.config.glyphSpacingY);
+                const colsFlat = Math.max(5, Math.floor((this.width * 1.8) / (this.config.frontLayerSize * spacingX)));
+                const rampT = this.config.layerDensityRamp;
+
+                for (let layer = 0; layer < this.config.layers; layer++) {
+                    const pixelSize = this.config.frontLayerSize * Math.pow(this.config.sizeRatio, layer);
+                    const spreadX = this.width * 1.8 + (layer * 300);
+                    let cols = Math.max(5, Math.floor(spreadX / (pixelSize * spacingX)));
+                    const drops = Math.max(20, Math.floor(this.config.volumeHeight / (pixelSize * spacingY)));
+
+                    // --- THE LAST LAYER ALWAYS COVERS THE SCREEN ---
+                    // The "sparse foreground" look comes from comparing pixelSize
+                    // (screen pixels) with spreadX (world units). With 8 layers
+                    // the back layers compensate and fill the screen; with 1 (or
+                    // 2) layers the single layer inherits the sparse foreground
+                    // density and the screen looks empty. Here the real glyph
+                    // size is converted to world units at the layer's depth, and
+                    // enough columns are guaranteed to cover the back layer.
+                    if (layer === this.config.layers - 1) {
+                        const depth = 400 + layer * 150; // camera at z=400, layers every 150
+                        const worldPerPx = (2 * depth * Math.tan(THREE.MathUtils.degToRad(this.baseFOV / 2))) / this.height;
+                        const glyphWorld = pixelSize * worldPerPx;
+                        cols = Math.max(cols, Math.ceil(spreadX / (glyphWorld * 0.9)));
+                    }
+
+                    // --- DENSITY RAMP (layerDensityRamp) ---
+                    // Geometric interpolation between the "flat" count (layer 0)
+                    // and the natural exponential growth:
+                    //   ramp = 1 -> exponential growth (pow(x,1) = x)
+                    //   ramp = 0 -> same line count on every layer
+                    //   in-between -> softened curve
+                    // Note: with ramp < 1 the back layers lose columns, including
+                    // the coverage guarantee above — intentional: the setting
+                    // explicitly means "less background". Bonus: fewer particles.
+                    cols = Math.max(5, Math.round(colsFlat * Math.pow(cols / colsFlat, rampT)));
+
+                    layerData.push({ layer, pixelSize, cols, drops, spreadX });
+                    totalParticles += (cols * drops);
+                }
+
+                const geometry = new THREE.BufferGeometry();
+                const positions = new Float32Array(totalParticles * 3);
+                const charIndices = new Float32Array(totalParticles);
+                const dropData = new Float32Array(totalParticles * 3);
+                const sizes = new Float32Array(totalParticles);
+                const slots = new Float32Array(totalParticles * 2);
+
+                let idx = 0;
+
+                layerData.forEach(ld => {
+                    const z = -ld.layer * 150;
+                    const baseSpeed = Math.max(20.0, this.config.baseDropSpeed - (ld.layer * this.config.speedParallax));
+                    // Deviation amplitude attenuated per layer (speedVariationParallax)
+                    const varAmount = this.config.speedVariationAmount
+                        * Math.max(0, 1 - ld.layer * this.config.speedVariationParallax);
+                    const slotW = ld.spreadX / ld.cols; // lane width
+
+                    for (let col = 0; col < ld.cols; col++) {
+                        // Initial position already inside its lane (consistent with
+                        // the shader respawn, and valid too when repositionDrops: false)
+                        const x = (col + 0.5 + (Math.random() - 0.5) * slotJitter) * slotW - ld.spreadX / 2;
+                        // Built-in micro-jitter (+0..25) first, THEN a bold
+                        // deviation on "free" columns (speedVariationRate).
+                        // Floor at 15 u/s: a near-still column would break the
+                        // tail window.
+                        let speed = baseSpeed + (Math.random() * 25.0);
+                        if (varAmount > 0 && Math.random() < this.config.speedVariationRate) {
+                            speed *= 1.0 + (Math.random() * 2.0 - 1.0) * varAmount;
+                            speed = Math.max(15.0, speed);
+                        }
+                        const offset = Math.random() * 5000.0;
+
+                        for (let drop = 0; drop < ld.drops; drop++) {
+                            const y = (drop / ld.drops) * this.config.volumeHeight - (this.config.volumeHeight / 2);
+                            positions[idx * 3] = x;
+                            positions[idx * 3 + 1] = y;
+                            positions[idx * 3 + 2] = z;
+                            charIndices[idx] = Math.floor(Math.random() * 256);
+                            sizes[idx] = ld.pixelSize;
+                            dropData[idx * 3] = speed;
+                            dropData[idx * 3 + 1] = offset;
+                            dropData[idx * 3 + 2] = ld.layer;
+                            slots[idx * 2] = col;          // lane index
+                            slots[idx * 2 + 1] = ld.cols;  // lane count of the layer
+                            idx++;
+                        }
+                    }
+                });
+
+                geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+                geometry.setAttribute('charIndex', new THREE.BufferAttribute(charIndices, 1));
+                geometry.setAttribute('dropData', new THREE.BufferAttribute(dropData, 3));
+                geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+                geometry.setAttribute('aSlot', new THREE.BufferAttribute(slots, 2));
+
+                this.points = new THREE.Points(geometry, this.material);
+                this.scene.add(this.points);
+            }
+
+            setupPostProcessing() {
+                this.composer = new EffectComposer(this.renderer);
+                this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+                const bloomPass = new UnrealBloomPass(
+                    new THREE.Vector2(this.width, this.height),
+                    this.config.bloomStrength, this.config.bloomRadius, this.config.bloomThreshold
+                );
+                this.bloomPass = bloomPass; // kept for applyUniforms / panel
+                this.composer.addPass(bloomPass);
+            }
+
+            /* ============================================================
+               "WAKE UP, NEO" INTRO
+               Replays the opening screen of The Matrix: messages typed
+               letter by letter with human hesitation, blinking block
+               cursor. Skippable with a click or any key. At the end the
+               uRevealMin curtain opens layer by layer FROM BACK TO FRONT
+               (depth builds up, the front layer snaps in last) — the user
+               config is already in place, there is nothing to "apply":
+               zero rebuild, zero jump.
+               ============================================================ */
+            startIntro() {
+                this.introActive = true;
+                this._introDone = false;
+
+                // Curtain closed (when ramp is on): nothing rains under the
+                // overlay -> GPU idle during the intro, reveal ready.
+                if (this.config.introLayerRamp) {
+                    this.material.uniforms.uRevealMin.value = this.config.layers;
+                }
+
+                // The static boot splash would steal the show: remove it.
+                const oldBoot = document.getElementById('boot-sequence');
+                if (oldBoot) oldBoot.remove();
+
+                // The container must be positioned to anchor the overlay.
+                if (getComputedStyle(this.container).position === 'static') {
+                    this.container.style.position = 'relative';
+                }
+
+                // Cursor style (injected once)
+                if (!document.getElementById('mx-intro-style')) {
+                    const st = document.createElement('style');
+                    st.id = 'mx-intro-style';
+                    st.textContent =
+                        '#mx-intro-cursor { display:inline-block; width:0.62em; height:1.05em; '
+                        + 'background:#22ff77; vertical-align:-0.12em; margin-left:2px; '
+                        + 'box-shadow:0 0 8px rgba(0,255,100,0.8); '
+                        + 'animation: mxIntroBlink 1.06s steps(1) infinite; }'
+                        + '@keyframes mxIntroBlink { 50% { opacity:0; } }';
+                    document.head.appendChild(st);
+                }
+
+                const ov = document.createElement('div');
+                ov.id = 'mx-intro';
+                ov.style.cssText =
+                    'position:absolute; inset:0; z-index:90; background:#000; cursor:pointer;'
+                    + 'font-family:"Courier New", monospace; color:#22ff77;'
+                    + 'font-size:clamp(16px, 2.4vw, 26px); letter-spacing:0.04em;'
+                    + 'padding:10vh 7vw; white-space:pre-wrap;'
+                    + 'text-shadow:0 0 8px rgba(0,255,100,0.75), 0 0 24px rgba(0,255,100,0.25);'
+                    + 'transition:opacity 1.2s ease;';
+                ov.innerHTML = '<span id="mx-intro-text"></span><span id="mx-intro-cursor"></span>';
+                this.container.appendChild(ov);
+                this._introOverlay = ov;
+                const textEl = ov.querySelector('#mx-intro-text');
+
+                // Script: movie-faithful default, or user override
+                // (introMessages, with '{name}' replaced by wakeupName).
+                const name = this.config.wakeupName || 'Neo';
+                const messages = (this.config.introMessages
+                    ? this.config.introMessages.map(m => m.replace(/\{name\}/g, name))
+                    : [
+                        `Wake up, ${name}...`,
+                        'The Matrix has you...',
+                        'Follow the white rabbit.',
+                        `Knock, knock, ${name}.`,
+                    ]);
+
+                // Tiny cancellable scheduler (for skipping)
+                const later = (fn, ms) => this._introTimers.push(setTimeout(fn, ms));
+                const charDelay = this.config.introCharDelay;
+                const holdDelay = this.config.introHoldDelay;
+
+                const typeLine = (li, ci) => {
+                    if (this._introDone) return;
+                    const line = messages[li];
+                    if (ci < line.length) {
+                        textEl.textContent += line[ci];
+                        // Human hesitation: ±60% jitter + pause on punctuation
+                        let d = charDelay * (0.4 + Math.random() * 1.2);
+                        if (',.…'.includes(line[ci])) d += 330;
+                        later(() => typeLine(li, ci + 1), d);
+                    } else if (li + 1 < messages.length) {
+                        // Next line after a pause, screen cleared (like the movie)
+                        later(() => { textEl.textContent = ''; typeLine(li + 1, 0); }, holdDelay);
+                    } else {
+                        later(() => this.finishIntro(false), holdDelay * 1.4);
+                    }
+                };
+
+                // Skip: click on the overlay or any key
+                this._introSkip = () => this.finishIntro(true);
+                ov.addEventListener('pointerdown', this._introSkip);
+                window.addEventListener('keydown', this._introSkip);
+
+                // The cursor blinks alone for a moment before the first letter
+                later(() => typeLine(0, 0), 1400);
+            }
+
+            finishIntro(skipped) {
+                if (this._introDone) return;
+                this._introDone = true;
+
+                this._introTimers.forEach(clearTimeout);
+                this._introTimers.length = 0;
+                window.removeEventListener('keydown', this._introSkip);
+
+                // Fade the overlay...
+                const ov = this._introOverlay;
+                if (ov) {
+                    ov.style.opacity = '0';
+                    setTimeout(() => {
+                        ov.remove();
+                        this.introActive = false; // click glitch re-armed
+                    }, 1300);
+                } else {
+                    this.introActive = false;
+                }
+
+                // ...while the curtain opens, back to front.
+                // uRevealMin: layers -> layers-1 (deepest layer alone)
+                // -> ... -> 0 (everything, full user config).
+                const u = this.material.uniforms;
+                if (this.config.introLayerRamp) {
+                    const step = Math.max(80, skipped
+                        ? this.config.introLayerDelay * 0.4   // skipped = faster ramp
+                        : this.config.introLayerDelay);
+                    const ramp = setInterval(() => {
+                        u.uRevealMin.value = Math.max(0, u.uRevealMin.value - 1);
+                        if (u.uRevealMin.value <= 0) clearInterval(ramp);
+                    }, step);
+                } else {
+                    u.uRevealMin.value = 0;
+                }
+            }
+
+            triggerGlitch(clientX, clientY) {
+                // No glitch during the intro (clicking skips it instead)
+                if (this.introActive) return;
+                this.glitchStrength = 1.0;
+
+                // --- Double-click warp detector ---
+                const now = performance.now();
+                if (now - this.lastClickTime < 350) {
+                    this.targetFOV = 25; // Trigger aggressive FOV tunnel warp
+                    setTimeout(() => { this.targetFOV = this.baseFOV; }, 400); // Auto-recover
+                }
+                this.lastClickTime = now;
+
+                // Project click to 3D space for local glitch shader
+                const rect = this.container.getBoundingClientRect();
+                const ndc = new THREE.Vector3(
+                    ((clientX - rect.left) / rect.width) * 2 - 1,
+                    -((clientY - rect.top) / rect.height) * 2 + 1,
+                    0.5
+                );
+
+                ndc.unproject(this.camera);
+                const dir = ndc.sub(this.camera.position).normalize();
+                const t = -this.camera.position.z / dir.z;
+
+                this.glitchWorldPos.set(
+                    this.camera.position.x + dir.x * t,
+                    this.camera.position.y + dir.y * t
+                );
+                this.material.uniforms.uGlitchPos.value.copy(this.glitchWorldPos);
+
+                // --- CLICK WAVE (clickWave) ---
+                // Overlays the glitch: same click, same world position.
+                // uShock = (x, y, t0, amplitude); the shader handles swell,
+                // deflate and propagation on its own, nothing to animate on CPU.
+                if (this.config.clickWave && this.config.enableWaterFX && this.clock) {
+                    this.material.uniforms.uShock.value.set(
+                        this.glitchWorldPos.x, this.glitchWorldPos.y,
+                        this.clock.getElapsedTime(), this.config.waterWaveStrength
+                    );
+                }
+            }
+
+            bindEvents() {
+                window.addEventListener('resize', () => {
+                    this.width = this.container.clientWidth || window.innerWidth;
+                    this.height = this.container.clientHeight || window.innerHeight;
+
+                    this.camera.aspect = this.width / this.height;
+                    this.camera.updateProjectionMatrix();
+                    this.renderer.setSize(this.width, this.height);
+                    this.composer.setSize(this.width, this.height);
+
+                    // Keeps the respawn spread in sync with the window
+                    this.material.uniforms.uSpreadBase.value = this.width * 1.8;
+                });
+
+                // Interactive FX are only wired when enabled
+                // (resize always stays active: it's functional)
+                if (this.config.enableMoveFX) {
+                    this.container.addEventListener('mousemove', (event) => {
+                        const rect = this.container.getBoundingClientRect();
+                        const windowHalfX = rect.width / 2;
+                        const windowHalfY = rect.height / 2;
+
+                        let rawX = (event.clientX - rect.left - windowHalfX) * 0.15;
+                        let rawY = (event.clientY - rect.top - windowHalfY) * 0.15;
+
+                        this.targetMouse.x = Math.max(-this.config.maxPanX, Math.min(this.config.maxPanX, rawX));
+                        this.targetMouse.y = Math.max(-this.config.maxPanY, Math.min(this.config.maxPanY, rawY));
+
+                        // Send 3D mouse position to shader for repulsion / water
+                        const ndc = new THREE.Vector3(
+                            ((event.clientX - rect.left) / rect.width) * 2 - 1,
+                            -((event.clientY - rect.top) / rect.height) * 2 + 1,
+                            0.5
+                        );
+                        ndc.unproject(this.camera);
+                        const dir = ndc.sub(this.camera.position).normalize();
+                        const t = -this.camera.position.z / dir.z;
+
+                        // Written to a TARGET, not straight into the uniform.
+                        // animate() then decides: direct copy (repulsion) or
+                        // smooth lerp + uMouseK fade (water).
+                        this.mouseWorldTarget.set(
+                            this.camera.position.x + dir.x * t,
+                            this.camera.position.y + dir.y * t
+                        );
+                        if (this.clock) this.lastMoveTime = this.clock.getElapsedTime();
+
+                    });
+
+                    this.container.addEventListener('touchstart', (event) => {
+                        const t = event.touches[0];
+                        this.lastTouch = { x: t.clientX, y: t.clientY };
+                    }, { passive: false });
+
+                    this.container.addEventListener('touchmove', (event) => {
+                        event.preventDefault();
+                        if (!this.lastTouch) return;
+
+                        // Note: event.clientX does not exist on a TouchEvent,
+                        // it must go through event.touches[0].
+                        const touch = event.touches[0];
+                        const rect = this.container.getBoundingClientRect();
+
+                        // Send 3D touch position to shader for repulsion / water
+                        const ndc = new THREE.Vector3(
+                            ((touch.clientX - rect.left) / rect.width) * 2 - 1,
+                            -((touch.clientY - rect.top) / rect.height) * 2 + 1,
+                            0.5
+                        );
+                        ndc.unproject(this.camera);
+                        const dir = ndc.sub(this.camera.position).normalize();
+                        const dist = -this.camera.position.z / dir.z;
+
+                        // Target, see mousemove
+                        this.mouseWorldTarget.set(
+                            this.camera.position.x + dir.x * dist,
+                            this.camera.position.y + dir.y * dist
+                        );
+                        if (this.clock) this.lastMoveTime = this.clock.getElapsedTime();
+
+                        const dx = touch.clientX - this.lastTouch.x;
+                        const dy = touch.clientY - this.lastTouch.y;
+                        this.lastTouch = { x: touch.clientX, y: touch.clientY };
+
+                        this.targetMouse.x = Math.max(-this.config.maxPanX, Math.min(this.config.maxPanX, this.targetMouse.x - dx * 0.35));
+                        this.targetMouse.y = Math.max(-this.config.maxPanY, Math.min(this.config.maxPanY, this.targetMouse.y - dy * 0.35));
+
+                    }, { passive: false });
+
+                    this.container.addEventListener('touchend', () => { this.lastTouch = null; });
+                }
+
+                if (this.config.enableClickFX) {
+                    this.container.addEventListener('pointerdown', (event) => {
+                        this.triggerGlitch(event.clientX, event.clientY);
+                    });
+                }
+            }
+
+            animate() {
+                requestAnimationFrame(this.animate);
+
+                const elapsed = this.clock.getElapsedTime();
+                const delta = elapsed - this.prevTime;
+                this.prevTime = elapsed;
+                this.material.uniforms.uTime.value = elapsed;
+
+                // Glitch decay
+                if (this.glitchStrength > 0.0) {
+                    this.glitchStrength = Math.max(0.0, this.glitchStrength - delta * 2.2);
+                    this.material.uniforms.uGlitch.value = this.glitchStrength;
+                }
+
+                // --- FLUID MOUSE (water FX) ---
+                // THIS is where the "water" feel is born: the uniform never
+                // jumps to the real position, it CHASES it (framerate-independent
+                // exponential lerp), and uMouseK ramps the effect up while the
+                // mouse moves then fades it out ~2.5 s after it stops.
+                // Water inactive -> direct copy: the repulsion keeps its exact
+                // original behavior.
+                {
+                    const u = this.material.uniforms;
+                    if (this.config.enableWaterFX && this.config.waterRadius > 0) {
+                        u.uMouseWorld.value.lerp(this.mouseWorldTarget, 1 - Math.exp(-10 * delta));
+                        const targetK = (elapsed - this.lastMoveTime < 2.5) ? 1 : 0;
+                        u.uMouseK.value += (targetK - u.uMouseK.value) * (1 - Math.exp(-3 * delta));
+                    } else {
+                        u.uMouseWorld.value.copy(this.mouseWorldTarget);
+                    }
+                }
+
+                // --- Smooth FOV interpolation ---
+                if (Math.abs(this.camera.fov - this.targetFOV) > 0.1) {
+                    this.camera.fov += (this.targetFOV - this.camera.fov) * 0.12;
+                    this.camera.updateProjectionMatrix();
+                }
+
+                // Smooth camera sway
+                this.mouse.x += (this.targetMouse.x - this.mouse.x) * 0.05;
+                this.mouse.y += (this.targetMouse.y - this.mouse.y) * 0.05;
+
+                // --- DIAGNOSTIC MICRO-SWAY (autoSway) ---
+                // Constant tiny camera oscillation: reveals sub-pixel sampling
+                // instabilities without moving the mouse. 0 = off (default).
+                const sway = this.config.autoSway || 0;
+                let swayX = 0, swayY = 0;
+                if (sway > 0) {
+                    swayX = Math.sin(elapsed * 1.3) * sway;
+                    swayY = Math.cos(elapsed * 1.7) * sway;
+                }
+
+                this.camera.position.x = this.mouse.x + swayX;
+                this.camera.position.y = -this.mouse.y + swayY;
+
+                this.camera.lookAt(this.scene.position);
+
+                this.composer.render();
+            }
+        }
+
+        setTimeout(() => {
+            const boot = document.getElementById('boot-sequence');
+            if (boot) { boot.style.opacity = 0; setTimeout(() => boot.remove(), 300); }
+        }, 1200);
+
+        // --- INSTANTIATE WITH A CUSTOM CONFIG ---
+        new MatrixRain('matrix1', {
+            // --- CONTROL PANEL (dev/playground) ---
+            controlPanel: false, // true + uncomment <script src="control-panel.js"> in <head>
+            // --- DIAGNOSTIC / GLYPH ---
+            diagMode: 0,            // 0=normal | 1-4=stage isolation | 5-7=sampler X-ray (see docs above)
+            autoSway: 0,            // tiny camera oscillation (sub-pixel test), 0 = off
+            textureMipmaps: 1,      // 1 = mipmaps (default) | 0 = raw LinearFilter (A/B)
+            glyphAlphaCutoff: 0.05, // low glyph cutout threshold
+            glyphEdgeSoftness: 0.3, // smoothstep ramp width above the threshold
+            // --- LAYER
+            layers: 8, // limit: 11
+            volumeHeight: 1200,
+            frontLayerSize: 180,
+            sizeRatio: 0.6,
+            frontOpacity: 0.2,
+            // --- TAIL
+            matrixColor: 0x19e88e, // ghost white "#3ff3ee3" , flash green 0x00ff44 , blue 0x0088ff, purple 0x6600cc, ice 0xee0f0, matrix green 0x00ff64
+            tailLength: 18,
+            tailParallax: 0.4,
+            tailFade: 0.7,   // 1.0 = full progressive fade (anti-saturation) | 0.0 = solid stroke
+            charRerollRate: 1.0, // how often characters regenerate
+            // --- TAIL SCRAMBLE ("adjusting variables", like the movie)
+            tailScrambleRate: 0.25,   // fraction of columns affected
+            tailScrambleDensity: 0.3, // fraction of glyphs affected on those columns
+            tailScrambleBurst: 0.15,  // fraction of the cycle spent fast-scrolling
+            slotJitter: null, // lateral play inside the lane (0 = perfect rail, 0.7 = loose)
+            //     null = auto: 0 if layers<=1, else 0.7
+            //     set a value (e.g. 0.15) to force it regardless of layer count
+            // --- DROP SPEED
+            baseDropSpeed: 80,
+            speedParallax: 45,
+            // --- Some columns fall faster / slower (like the movie)
+            speedVariationRate: 0.3,   // fraction of "free" columns
+            speedVariationAmount: 0.35,// max deviation ±35%
+            speedVariationParallax: 0, // 0 = all layers | 0.3 = damped background
+            // --- SPACING (0.8 = legacy; lower = tighter grid)
+            glyphSpacingX: 0.55, // between columns
+            glyphSpacingY: 0.75, // inside a column (fills the gaps of 1-layer configs)
+            // --- BLOOM
+            bloomStrength: 2,
+            bloomRadius: 0.4,
+            bloomThreshold: 0.15,
+            bloomGradientSize: 0.55, // (legacy 'gradientSize') fraction of the line above the bloom threshold
+            // --- MATRIX ERRORS
+            errorRate: 0.001,      // chance for a fully red line
+            errorRateGlitchingChar: 0.5,
+            partialErrorRate: 0.01,    // chance for a PARTIAL repairing line
+            partialErrorSize: 0.4,     // fraction of the line that is red during the glitch
+            errorColor: 0xff0000,  // pure red
+            // --- DECRYPT HEAD
+            decryptColor: 0xff3ee3,   // decrypt flash color (pink/magenta)
+            // For a true "ghost white", try 0xe3f3ee instead.
+            decryptStrength: 1.1,     // emissive intensity -> head bloom
+            decryptMix: 0.8,          // 0 = line color, 1 = pure decryptColor
+            decryptFlashSize: 0.2,    // flash length (in characters)
+            decryptScrambleSize: 1.2, // scramble zone length (in characters)
+            // --- DESTRUCT TAIL
+            destructColor: 0xffffff,
+            destructStrength: 1.8,
+            destructMix: 0.8,
+            destructFlashSize: 1.5,   // destruction flash length (in characters)
+            destructAlphaBoost: 0.8,  // minimum flash opacity against the faded tail
+            // --- RAIN DENSITY
+            layerRainPerc: 0.7,    // fraction of columns raining at once (0..1)
+            layerDensityRamp: 0.8, // 1 = exponential growth | 0 = flat count (= layer 0)
+            repulsionRadius: 0, // size of the mouse fluid repulsion bubble
+            repulsionDepth: 0,   // force fades to 0% by this layer
+            // --- WATER FX — spherical lens (takes priority over repulsion) ---
+            enableWaterFX: true, // quick kill switch (waterRadius > 0 also required)
+            waterRadius: 130,   // bubble radius (world units)
+            waterStrength: 12,  // slide around the sphere (keep subtle)
+            waterMagnify: 0.5,  // glyph magnification at the bubble core
+            waterGlow: 1.2,     // glow at the bubble core
+            waterEdgeBlur: 0.4, // rim blur (dissolves the sphere's hard ring)
+            waterDepth: 2.5,    // depth attenuation (like repulsionDepth)
+            enableRepulsionFX: true, // repulsion kill switch (inactive here: radius 0)
+            // --- CLICK WAVE (swell -> deflate -> wave, overlays the glitch) ---
+            clickWave: true,
+            waterWaveStrength: 1.5,
+            waterWaveSpeed: 550,  // wave expansion speed (world units/s)
+            // --- "WAKE UP, NEO" INTRO ---
+            introEnabled: true,  // false = direct start
+            wakeupName: 'Neo',
+            // introMessages: ['Wake up, {name}...', '...'], // override the movie script
+            introCharDelay: 90,   // typing speed (ms/character, auto jitter)
+            introHoldDelay: 1600, // pause between lines (ms)
+            introLayerRamp: true, // layers lit one by one, back to front
+            introLayerDelay: 700, // (with layers: 1 the ramp has a single step — raise
+            //                       'layers' to watch the depth build up)
+        });
+
+    </script>
+</body>
+
+</html>
