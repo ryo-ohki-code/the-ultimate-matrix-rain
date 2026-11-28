@@ -7,9 +7,9 @@
 
 In the depths of the Matrix, the Architect sits beyond the simulation, oversees the perfect creation, surrounded by flickering screens. 
 
-On another side in reality, Tank is watching the same thing, but for him it's Matrix code flowning. Something's wrong, it's too chaotic, too unreadable. Tank's been asking for a better version to the Rebels Operator Division for a long time, one where the characters are clear, where the symbols are decipherable, where the data flows in perfect harmony.
+On another side in reality, Tank is watching the same thing, but for him it's Matrix code flowning. Something's wrong, it's too chaotic, too unreadable. An Operator has been asking for a better version to the Rebels Operator Division for a long time, one where the characters are clear, where the symbols are decipherable, where the data flows in perfect harmony.
 
-So we had an idea and find out that the Matrix isn't meant to be read in cerebral pain, it's meant to be experienced like art. So we've created **The Ultimate Matrix Rain**, a 2.5D WebGL masterpiece that lets you *see* the code, *feel* the glitch, and *understand* the chaos.
+So we had an idea and find out that the Matrix isn't meant to be read in cerebral pain, it's meant to be experienced like art. So we've created **The Ultimate Matrix Rain**, a 2.5D WebGL masterpiece that lets you *see* the code, *feel* the glitch, and *understand* the chaos and move around in the matrix infinity.
 
 When you click on the screen, the Matrix glitches because you can't access it. Why? Because the Matrix is a simulation of reality, and the Architect's secrets are meant to remain hidden. You can *see* it, but you can't *access* it. That's the point to to preserve the illusion.
 
@@ -118,6 +118,7 @@ new MatrixRain('matrixOneLayer', {
     introLayerRamp: true, // layers lit one by one, back to front
     introLayerDelay: 700, // (with layers: 1 the ramp has a single step — raise
     //                       'layers' to watch the depth build up)
+    ... and more
 });
 ```
 This configuration will give you a classic one layer matrix. Like in matrix 1 movie.
@@ -461,7 +462,35 @@ automatically issues the right call.
 
 ---
 
+## Controls
+
+| Input | Action |
+|---|---|
+| `←` `↑` `↓` `→` / `WASD` | Walk the Matrix (**ZQSD on AZERTY**: physical keys are used) |
+| `E` / `Q` (`E` / `A` on AZERTY), `PgUp` / `PgDn` | Rise / sink |
+| `Shift` | Sprint (the field of view widens with speed) |
+| Mouse wheel | Dolly forward / back |
+| `Space` (hold) | Bullet time |
+| `1` … `8` | Live depth presets (`1` = classic film) |
+| `0` | Back to the page config |
+| `T` | Title written by the rain (ignored while one is still forming) |
+| `F` | Rack focus (auto / front / back / middle) |
+| `B` | Depth-of-field looks: sharp → subtle → cinematic → dreamy (multi-layer) |
+| `G` | V11. A surge of light from the pointer |
+| `R` | Reset the camera |
+| Click or tap / double-click or double-tap | Glitch + wave / warp **toward the pointer** (V10.1: the tunnel converges on the clicked point; multi-layer: the warp dashes toward it). On touch screens only a tap glitches; sliding a finger sways the camera. |
+| `P` | Show / hide the control panel |
+| `H` | Help overlay |
+
+After `autopilotDelay` seconds without input, the camera takes over with a
+slow cinematic drift (multi-layer: a slow flight through the layers with
+occasional focus pulls). Any input gives control back.
+
+
+
 ## Release notes
+
+- **V10 is about light**: glyphs that glow like neon tubes, layers that hide each other, a deep field that cools down with distance, lens streaks, a drifting atmosphere and waves of light crossing the rain.
 
 - **V9.4 — living tails (movie fidelity).** (1) *Tail scramble* — on a
   fraction of columns, a fraction of glyphs follows a burst-then-settle cycle
